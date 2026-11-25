@@ -30,6 +30,7 @@ csv = "1.4"
 getopts = "0.2"
 memchr = "2.8.3"
 pg_query = "18.1"
+pretty = "0.12.5"
 sxp = { path = "crates/sxp" }
 sxp-core = { path = "crates/sxp-core" }
 termcolor = "1.4.1"

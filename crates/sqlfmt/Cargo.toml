@@ -10,4 +10,6 @@ license.workspace = true
 [dependencies]
 getopts.workspace = true
 pg_query.workspace = true
+pretty.workspace = true
 sxp.workspace = true
+termcolor.workspace = true
