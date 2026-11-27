@@ -109,7 +109,7 @@ fn selectors_reject_non_lists_and_empty_lists() {
 
 #[test]
 fn first_and_rest_are_mutually_exclusive() {
-    let output = run(&["--first", "--cdr"], b"(a b)");
+    let output = run(&["--first", "--cdr"], b"");
     assert!(!output.status.success());
     assert!(
         String::from_utf8(output.stderr)
@@ -127,7 +127,9 @@ fn run(args: &[&str], input: &[u8]) -> std::process::Output {
         .spawn()
         .expect("start sxp-sexp");
     let mut stdin = child.stdin.take().expect("piped stdin");
-    stdin.write_all(input).expect("write input");
+    if !input.is_empty() {
+        stdin.write_all(input).expect("write input");
+    }
     drop(stdin);
     child.wait_with_output().expect("wait for sxp-sexp")
 }
