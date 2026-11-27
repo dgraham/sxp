@@ -62,7 +62,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mut colors = Colors::default();
     for spec in matches.opt_strs("colors") {
-        colors.set(&spec)?;
+        colors.apply(spec.parse()?);
     }
 
     let format: Format = match matches.opt_str("format").as_deref() {

@@ -1,4 +1,5 @@
 use std::io::{self, IsTerminal, Write};
+use std::str::FromStr;
 
 use termcolor::{Color, ColorSpec, StandardStream, WriteColor};
 
@@ -10,7 +11,7 @@ pub use termcolor::ColorChoice;
 /// Resolves the color choice for stdout. Disables `Auto` when stdout
 /// is not a terminal and respects `TERM` and `NO_COLOR`. Explicit
 /// choices override the environment.
-pub(crate) fn resolve(choice: ColorChoice) -> ColorChoice {
+pub fn resolve(choice: ColorChoice) -> ColorChoice {
     match choice {
         ColorChoice::Auto if !io::stdout().is_terminal() => ColorChoice::Never,
         choice => choice,
@@ -41,116 +42,164 @@ impl Default for Colors {
 }
 
 impl Colors {
-    /// Applies one ripgrep-style `TYPE:ATTRIBUTE:VALUE` specification, where
-    /// type is `atom`, `string`, or `punct`, attribute is `fg`, `bg`, or
-    /// `style`, and value is a color name, `ansi:N`, a comma-separated style
-    /// list, or `none`. Later specifications override earlier ones.
-    pub fn set(&mut self, spec: &str) -> Result<(), String> {
-        let invalid = || format!("invalid --colors spec {spec:?} (expected TYPE:ATTRIBUTE:VALUE)");
-        let (kind, rest) = spec.split_once(':').ok_or_else(invalid)?;
-        let (attribute, value) = rest.split_once(':').ok_or_else(invalid)?;
-        let style = match kind {
-            "atom" => &mut self.atom,
-            "string" => &mut self.string,
-            "punct" => &mut self.punct,
-            _ => {
-                return Err(format!(
-                    "invalid --colors type {kind:?} (expected atom, string, or punct)"
-                ));
-            }
+    /// Applies one ripgrep-style color specification. Types are `atom`,
+    /// `string`, and `punct`. A specification is `TYPE:ATTRIBUTE:VALUE`, or
+    /// `TYPE:none` to clear all styling for that type. Later specifications
+    /// override earlier ones.
+    pub fn apply(&mut self, setting: ColorSetting<ColorType>) {
+        let spec = match setting.kind() {
+            ColorType::Atom => &mut self.atom,
+            ColorType::String => &mut self.string,
+            ColorType::Punct => &mut self.punct,
         };
-        apply(style, attribute, value)
+        setting.apply_to(spec);
     }
 }
 
-fn apply(style: &mut ColorSpec, attribute: &str, value: &str) -> Result<(), String> {
-    match attribute {
-        "fg" => {
-            style.set_fg(parse_color(value)?);
+/// A colorable S-expression element.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColorType {
+    Atom,
+    String,
+    Punct,
+}
+
+impl FromStr for ColorType {
+    type Err = String;
+
+    fn from_str(kind: &str) -> Result<Self, Self::Err> {
+        match kind {
+            "atom" => Ok(Self::Atom),
+            "string" => Ok(Self::String),
+            "punct" => Ok(Self::Punct),
+            _ => Err(format!(
+                "invalid color type {kind:?} (expected atom, string, or punct)"
+            )),
         }
-        "bg" => {
-            style.set_bg(parse_color(value)?);
+    }
+}
+
+/// A parsed ripgrep-style `ATTRIBUTE:VALUE` or `none` color setting.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ColorAttribute {
+    None,
+    Foreground(Color),
+    Background(Color),
+    Bold(bool),
+    Intense(bool),
+    Underline(bool),
+    Italic(bool),
+}
+
+impl FromStr for ColorAttribute {
+    type Err = String;
+
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        if spec == "none" {
+            return Ok(Self::None);
         }
-        "style" => {
-            if value == "none" {
-                style
-                    .set_bold(false)
-                    .set_dimmed(false)
-                    .set_italic(false)
-                    .set_underline(false)
-                    .set_strikethrough(false);
-            } else {
-                for name in value.split(',') {
-                    match name {
-                        "bold" => {
-                            style.set_bold(true);
-                        }
-                        "dimmed" => {
-                            style.set_dimmed(true);
-                        }
-                        "italic" => {
-                            style.set_italic(true);
-                        }
-                        "underline" => {
-                            style.set_underline(true);
-                        }
-                        "strikethrough" => {
-                            style.set_strikethrough(true);
-                        }
-                        _ => return Err(format!("invalid style {name:?}")),
-                    }
-                }
+
+        let invalid = || format!("invalid color spec {spec:?} (expected ATTRIBUTE:VALUE or none)");
+        let (attribute, value) = spec.split_once(':').ok_or_else(invalid)?;
+        match attribute {
+            "fg" => Ok(Self::Foreground(
+                value
+                    .parse()
+                    .map_err(|_| format!("invalid color {value:?}"))?,
+            )),
+            "bg" => Ok(Self::Background(
+                value
+                    .parse()
+                    .map_err(|_| format!("invalid color {value:?}"))?,
+            )),
+            "style" => match value {
+                "bold" => Ok(Self::Bold(true)),
+                "nobold" => Ok(Self::Bold(false)),
+                "intense" => Ok(Self::Intense(true)),
+                "nointense" => Ok(Self::Intense(false)),
+                "underline" => Ok(Self::Underline(true)),
+                "nounderline" => Ok(Self::Underline(false)),
+                "italic" => Ok(Self::Italic(true)),
+                "noitalic" => Ok(Self::Italic(false)),
+                _ => Err(format!("invalid style {value:?}")),
+            },
+            _ => Err(format!(
+                "invalid color attribute {attribute:?} (expected fg, bg, or style)"
+            )),
+        }
+    }
+}
+
+impl ColorAttribute {
+    /// Applies this attribute to a terminal color specification.
+    pub fn apply_to(&self, spec: &mut ColorSpec) {
+        match self {
+            Self::None => {
+                spec.clear();
+                return;
+            }
+            Self::Foreground(color) => {
+                spec.set_fg(Some(*color));
+            }
+            Self::Background(color) => {
+                spec.set_bg(Some(*color));
+            }
+            Self::Bold(value) => {
+                spec.set_bold(*value);
+            }
+            Self::Intense(value) => {
+                spec.set_intense(*value);
+            }
+            Self::Underline(value) => {
+                spec.set_underline(*value);
+            }
+            Self::Italic(value) => {
+                spec.set_italic(*value);
             }
         }
-        _ => {
-            return Err(format!(
-                "invalid color attribute {attribute:?} (expected fg, bg, or style)"
-            ));
-        }
+        spec.set_reset(false);
     }
-    style.set_reset(false);
-    Ok(())
 }
 
-/// Parses a color value: a name, `ansi:N`, or `none` to clear.
-fn parse_color(value: &str) -> Result<Option<Color>, String> {
-    if value == "none" {
-        return Ok(None);
+/// A parsed ripgrep-style `TYPE:ATTRIBUTE:VALUE` color specification.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColorSetting<T> {
+    kind: T,
+    attribute: ColorAttribute,
+}
+
+impl<T> FromStr for ColorSetting<T>
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    type Err = String;
+
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        let invalid = || {
+            format!("invalid color setting {spec:?} (expected TYPE:ATTRIBUTE:VALUE or TYPE:none)")
+        };
+        let (kind, value) = spec.split_once(':').ok_or_else(invalid)?;
+        let kind = kind.parse().map_err(|error: T::Err| error.to_string())?;
+        let attribute = value.parse()?;
+        Ok(Self { kind, attribute })
     }
-    if let Some(index) = value.strip_prefix("ansi:") {
-        return index
-            .parse::<u8>()
-            .map(|index| Some(Color::Ansi256(index)))
-            .map_err(|_| format!("invalid ANSI color index in {value:?} (expected 0-255)"));
+}
+
+impl<T> ColorSetting<T> {
+    /// Returns the type targeted by this color setting.
+    pub fn kind(&self) -> &T {
+        &self.kind
     }
-    let color = match value {
-        "black" => Color::Black,
-        "red" => Color::Red,
-        "green" => Color::Green,
-        "yellow" => Color::Yellow,
-        "blue" => Color::Blue,
-        "magenta" => Color::Magenta,
-        "cyan" => Color::Cyan,
-        "white" => Color::White,
-        "bright-black" => Color::Ansi256(8),
-        "bright-red" => Color::Ansi256(9),
-        "bright-green" => Color::Ansi256(10),
-        "bright-yellow" => Color::Ansi256(11),
-        "bright-blue" => Color::Ansi256(12),
-        "bright-magenta" => Color::Ansi256(13),
-        "bright-cyan" => Color::Ansi256(14),
-        "bright-white" => Color::Ansi256(15),
-        _ => {
-            return Err(format!(
-                "invalid color {value:?} (expected a named color or ansi:0-255)"
-            ));
-        }
-    };
-    Ok(Some(color))
+
+    /// Applies this setting to a terminal color specification.
+    pub fn apply_to(&self, spec: &mut ColorSpec) {
+        self.attribute.apply_to(spec);
+    }
 }
 
 /// Wraps `write` in the styling from `spec`.
-pub(crate) fn styled(
+pub fn styled(
     out: &mut dyn WriteColor,
     spec: Option<&ColorSpec>,
     write: impl FnOnce(&mut dyn WriteColor) -> io::Result<()>,
@@ -203,7 +252,7 @@ pub fn write_stdout(
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorChoice, Colors, Format, resolve, write};
+    use super::{ColorChoice, ColorSetting, Colors, Format, resolve, write};
     use crate::Sexp;
     use termcolor::{Ansi, ColorSpec, NoColor, WriteColor};
 
@@ -212,6 +261,11 @@ mod tests {
         let mut stream = Ansi::new(&mut buffer);
         stream.set_color(spec).unwrap();
         String::from_utf8(buffer).unwrap()
+    }
+
+    fn set_color(colors: &mut Colors, spec: &str) -> Result<(), String> {
+        colors.apply(spec.parse::<ColorSetting<super::ColorType>>()?);
+        Ok(())
     }
 
     #[test]
@@ -243,42 +297,50 @@ mod tests {
     fn parses_specifications() {
         let mut colors = Colors::default();
 
-        colors.set("atom:fg:ansi:214").unwrap();
+        set_color(&mut colors, "atom:fg:214").unwrap();
         assert_eq!(rendered(&colors.atom), "\x1b[38;5;214m");
 
-        colors.set("string:fg:none").unwrap();
+        set_color(&mut colors, "string:none").unwrap();
         assert_eq!(rendered(&colors.string), "");
 
-        colors.set("punct:style:bold,italic").unwrap();
+        set_color(&mut colors, "punct:style:bold").unwrap();
+        set_color(&mut colors, "punct:style:intense").unwrap();
+        set_color(&mut colors, "punct:style:italic").unwrap();
         assert_eq!(rendered(&colors.punct), "\x1b[1m\x1b[2m\x1b[3m");
 
-        colors.set("string:bg:cyan").unwrap();
-        colors.set("string:style:none").unwrap();
+        set_color(&mut colors, "string:bg:cyan").unwrap();
+        set_color(&mut colors, "string:style:nobold").unwrap();
+        set_color(&mut colors, "string:style:nointense").unwrap();
+        set_color(&mut colors, "string:style:nounderline").unwrap();
+        set_color(&mut colors, "string:style:noitalic").unwrap();
         assert_eq!(rendered(&colors.string), "\x1b[46m");
+
+        set_color(&mut colors, "string:none").unwrap();
+        assert_eq!(rendered(&colors.string), "");
     }
 
     #[test]
     fn rejects_invalid_specifications() {
         let mut colors = Colors::default();
-        assert!(colors.set("atom").is_err());
-        assert!(colors.set("atom:fg").is_err());
-        assert!(colors.set("bogus:fg:red").is_err());
-        assert!(colors.set("atom:weight:bold").is_err());
-        assert!(colors.set("atom:fg:not-a-color").is_err());
-        assert!(colors.set("atom:style:blink").is_err());
-        assert!(colors.set("atom:style:blinking").is_err());
-        assert!(colors.set("atom:fg:ansi:999").is_err());
+        assert!(set_color(&mut colors, "atom").is_err());
+        assert!(set_color(&mut colors, "atom:fg").is_err());
+        assert!(set_color(&mut colors, "bogus:fg:red").is_err());
+        assert!(set_color(&mut colors, "atom:weight:bold").is_err());
+        assert!(set_color(&mut colors, "atom:fg:not-a-color").is_err());
+        assert!(set_color(&mut colors, "atom:style:blink").is_err());
+        assert!(set_color(&mut colors, "atom:style:blinking").is_err());
+        assert!(set_color(&mut colors, "atom:style:bold,underline").is_err());
+        assert!(set_color(&mut colors, "atom:fg:999").is_err());
+        assert!(set_color(&mut colors, "atom:fg:bright-white").is_err());
     }
 
     #[test]
     fn parses_all_colors() {
         let mut colors = Colors::default();
-        colors.set("atom:fg:bright-white").unwrap();
+        set_color(&mut colors, "atom:fg:0xF").unwrap();
         assert_eq!(rendered(&colors.atom), "\x1b[38;5;15m");
-        colors.set("atom:bg:white").unwrap();
-        assert_eq!(rendered(&colors.atom), "\x1b[38;5;15m\x1b[47m");
-        colors.set("atom:fg:ansi:0").unwrap();
-        assert_eq!(rendered(&colors.atom), "\x1b[38;5;0m\x1b[47m");
+        set_color(&mut colors, "atom:bg:0,128,255").unwrap();
+        assert_eq!(rendered(&colors.atom), "\x1b[38;5;15m\x1b[48;2;0;128;255m");
     }
 
     #[test]
@@ -362,7 +424,7 @@ mod tests {
     #[test]
     fn omits_escape_sequences_for_cleared_styles() {
         let mut colors = Colors::default();
-        colors.set("punct:style:none").unwrap();
+        set_color(&mut colors, "punct:none").unwrap();
         let sexp = Sexp::list([Sexp::symbol("p")]);
         let mut buffer = Ansi::new(Vec::new());
         write(&sexp, &mut buffer, Format::Compact, Some(&colors)).unwrap();

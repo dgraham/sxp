@@ -98,7 +98,7 @@ impl OptionsBuilder {
         self.options.optmulti(
             "",
             "colors",
-            "Color for an element: TYPE:ATTRIBUTE:VALUE (types: atom, string, punct)",
+            "Color for an element: TYPE:ATTRIBUTE:VALUE or TYPE:none (types: atom, string, punct)",
             "SPEC",
         );
         self

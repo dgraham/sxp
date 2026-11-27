@@ -72,7 +72,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
 
     let mut colors = Colors::default();
     for spec in matches.opt_strs("colors") {
-        colors.set(&spec)?;
+        colors.apply(spec.parse()?);
     }
 
     let format_option = matches.opt_str("format");
