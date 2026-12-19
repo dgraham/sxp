@@ -489,7 +489,7 @@ fn scan_atom_run(bytes: &[u8]) -> AtomScan {
     }
 
     while bytes.len() - index >= SIMD_BYTE_WIDTH {
-        let block = u8x16::new(
+        let block = u8x16::from_array(
             bytes[index..index + SIMD_BYTE_WIDTH]
                 .try_into()
                 .expect("SIMD block has exactly 16 bytes"),
@@ -524,7 +524,7 @@ fn count_ascii_whitespace(bytes: &[u8]) -> usize {
     }
 
     while bytes.len() - index >= SIMD_BYTE_WIDTH {
-        let block = u8x16::new(
+        let block = u8x16::from_array(
             bytes[index..index + SIMD_BYTE_WIDTH]
                 .try_into()
                 .expect("SIMD block has exactly 16 bytes"),
